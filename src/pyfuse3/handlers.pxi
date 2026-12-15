@@ -44,6 +44,9 @@ cdef void fuse_init (void *userdata, fuse_conn_info *conn):
     if (operations.enable_acl and
         conn.capable & FUSE_CAP_POSIX_ACL):
         conn.want |= FUSE_CAP_POSIX_ACL
+    if (operations.enable_parallel_dirops and
+        conn.capable & FUSE_CAP_PARALLEL_DIROPS):
+        conn.want |= FUSE_CAP_PARALLEL_DIROPS
 
     # Blocking rather than async, in case we decide to let the
     # init handler modify `conn` in the future.

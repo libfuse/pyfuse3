@@ -89,7 +89,7 @@ Filesystems are implemented by subclassing `Operations` and overriding async han
 - All handlers are async (Trio-based by default)
 - Handlers must raise `FUSEError(errno)` for errors, never return `None` for errors
 - Unimplemented handlers should raise `FUSEError(errno.ENOSYS)` to let kernel handle them
-- The `Operations` class has configuration flags: `supports_dot_lookup`, `enable_writeback_cache`, `enable_acl`
+- The `Operations` class has configuration flags: `supports_dot_lookup`, `enable_writeback_cache`, `enable_acl`, `enable_parallel_dirops`
 
 ### Request Flow
 1. FUSE kernel module calls C handlers in `handlers.pxi`
