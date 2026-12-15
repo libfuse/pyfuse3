@@ -44,7 +44,8 @@ cdef void fuse_init (void *userdata, fuse_conn_info *conn):
     if (operations.enable_acl and
         conn.capable & FUSE_CAP_POSIX_ACL):
         conn.want |= FUSE_CAP_POSIX_ACL
-    if (operations.enable_parallel_dirops and
+    # getattr: init() accepts objects that do not inherit from Operations.
+    if (getattr(operations, 'enable_parallel_dirops', False) and
         conn.capable & FUSE_CAP_PARALLEL_DIROPS):
         conn.want |= FUSE_CAP_PARALLEL_DIROPS
 

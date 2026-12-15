@@ -21,6 +21,7 @@ import errno
 import logging
 import multiprocessing
 import os
+import re
 import select
 import stat
 import threading
@@ -361,7 +362,8 @@ class PollTestFs(Fs):
 
 
 class ParallelDiropsFs(Fs):
-    '''A lookup of ``slow`` waits for a lookup of ``fast`` in the same directory, or a timeout.'''
+    '''A lookup of ``slow`` waits until a lookup of ``fast`` arrives in the same
+    directory, or until the test sets ``release_slow``.'''
 
     enable_parallel_dirops = True
 
@@ -369,16 +371,20 @@ class ParallelDiropsFs(Fs):
         super().__init__(cross_process)
         self.fast_arrived = trio.Event()
         self.status.slow_waiting = False
-        self.status.slow_released = None
+        self.status.release_slow = False
+        self.status.slow_released_by = None
 
     async def lookup(
         self, parent_inode: InodeT, name: bytes, ctx: RequestContext
     ) -> EntryAttributes:
         if name == b'slow':
             self.status.slow_waiting = True
-            with trio.move_on_after(2):
-                await self.fast_arrived.wait()
-            self.status.slow_released = self.fast_arrived.is_set()
+            # release_slow lives in the test process, so this loop polls it.
+            # The timeout only keeps a broken run from hanging.
+            with trio.move_on_after(30):
+                while not (self.fast_arrived.is_set() or self.status.release_slow):
+                    await trio.sleep(0.01)
+            self.status.slow_released_by = 'fast' if self.fast_arrived.is_set() else 'test'
             raise FUSEError(errno.ENOENT)
         if name == b'fast':
             self.fast_arrived.set()
@@ -395,10 +401,19 @@ def libfuse_version() -> int:
     return ctypes.CDLL(pyfuse3.__file__).fuse_version()
 
 
+def kernel_version() -> tuple[int, int]:
+    match = re.match(r'(\d+)\.(\d+)', os.uname().release)
+    assert match is not None
+    return (int(match.group(1)), int(match.group(2)))
+
+
 @pytest.fixture(params=[ParallelDiropsFs, SerialDiropsFs], ids=['parallel', 'serial'])
 def diropsfs(tmpdir, request):
-    if request.param.enable_parallel_dirops and libfuse_version() < 317:
-        pytest.skip('libfuse before 3.17 never passes FUSE_PARALLEL_DIROPS to the kernel')
+    if request.param.enable_parallel_dirops:
+        if libfuse_version() < 317:
+            pytest.skip('libfuse before 3.17 never passes FUSE_PARALLEL_DIROPS to the kernel')
+        if kernel_version() < (4, 7):
+            pytest.skip('Linux before 4.7 (FUSE protocol 7.25) has no FUSE_PARALLEL_DIROPS')
     for mnt_dir, fs_state in _mount_fs(tmpdir, request.param):
         yield (mnt_dir, fs_state, request.param.enable_parallel_dirops)
 
@@ -406,17 +421,24 @@ def diropsfs(tmpdir, request):
 def test_parallel_dirops(diropsfs):
     (mnt_dir, fs_state, parallel) = diropsfs
     slow = threading.Thread(target=os.path.exists, args=(os.path.join(mnt_dir, 'slow'),))
+    fast = threading.Thread(target=os.path.exists, args=(os.path.join(mnt_dir, 'fast'),))
     slow.start()
     try:
         deadline = time.monotonic() + 5
         while not fs_state.slow_waiting:
             assert time.monotonic() < deadline, 'the lookup of slow never arrived'
             time.sleep(0.01)
-        # Without enable_parallel_dirops, the kernel holds this lookup until the first one returns.
-        assert not os.path.exists(os.path.join(mnt_dir, 'fast'))
+        fast.start()
+        # Without enable_parallel_dirops, the kernel holds the lookup of fast
+        # until the lookup of slow returns, and slow returns only on release.
+        fast.join(timeout=10 if parallel else 1)
+        assert fast.is_alive() is not parallel
     finally:
+        fs_state.release_slow = True
         slow.join()
-    assert fs_state.slow_released is parallel
+        if fast.ident is not None:
+            fast.join()
+    assert fs_state.slow_released_by == ('fast' if parallel else 'test')
 
 
 def run_fs(mountpoint, cross_process, fs_class=Fs):
