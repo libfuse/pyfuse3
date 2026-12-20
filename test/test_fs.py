@@ -409,6 +409,8 @@ def kernel_version() -> tuple[int, int]:
 
 @pytest.fixture(params=[ParallelDiropsFs, SerialDiropsFs], ids=['parallel', 'serial'])
 def diropsfs(tmpdir, request):
+    if not sys.platform.startswith('linux'):
+        pytest.skip('the test expects the lookup lock of the Linux FUSE module')
     if request.param.enable_parallel_dirops:
         if libfuse_version() < 317:
             pytest.skip('libfuse before 3.17 never passes FUSE_PARALLEL_DIROPS to the kernel')
@@ -420,8 +422,15 @@ def diropsfs(tmpdir, request):
 
 def test_parallel_dirops(diropsfs):
     (mnt_dir, fs_state, parallel) = diropsfs
-    slow = threading.Thread(target=os.path.exists, args=(os.path.join(mnt_dir, 'slow'),))
-    fast = threading.Thread(target=os.path.exists, args=(os.path.join(mnt_dir, 'fast'),))
+    # Daemon threads and bounded joins: if the file system hangs, the test
+    # fails, and the fixture stops the file system process. That ends the
+    # FUSE connection and releases the blocked lookups.
+    slow = threading.Thread(
+        target=os.path.exists, args=(os.path.join(mnt_dir, 'slow'),), daemon=True
+    )
+    fast = threading.Thread(
+        target=os.path.exists, args=(os.path.join(mnt_dir, 'fast'),), daemon=True
+    )
     slow.start()
     try:
         deadline = time.monotonic() + 5
@@ -435,9 +444,12 @@ def test_parallel_dirops(diropsfs):
         assert fast.is_alive() is not parallel
     finally:
         fs_state.release_slow = True
-        slow.join()
-        if fast.ident is not None:
-            fast.join()
+        deadline = time.monotonic() + 10
+        for thread in (slow, fast):
+            if thread.ident is not None:
+                thread.join(timeout=max(0, deadline - time.monotonic()))
+    assert not slow.is_alive(), 'the lookup of slow did not return'
+    assert not fast.is_alive(), 'the lookup of fast did not return'
     assert fs_state.slow_released_by == ('fast' if parallel else 'test')
 
 
