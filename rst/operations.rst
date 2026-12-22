@@ -41,5 +41,6 @@
      the kernel holds a lock on the directory for each such request, so a
      slow `~Operations.lookup` delays every other lookup in that directory.
      Enable it only if the handlers are safe to run concurrently for the same
-     directory. This requires libfuse 3.17 or newer: earlier versions never
-     pass the capability to the kernel.
+     directory. This requires libfuse 3.17 or newer, because earlier versions
+     never pass the capability to the kernel. It also requires Linux 4.7 or
+     newer.
