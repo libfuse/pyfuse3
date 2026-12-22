@@ -379,8 +379,9 @@ class ParallelDiropsFs(Fs):
     ) -> EntryAttributes:
         if name == b'slow':
             self.status.slow_waiting = True
-            # release_slow lives in the test process, so this loop polls it.
-            # The timeout only keeps a broken run from hanging.
+            # release_slow is a Manager proxy, which cannot wake a waiter, so
+            # this loop polls it. The timeout only keeps a broken run from
+            # hanging.
             with trio.move_on_after(30):
                 while not (self.fast_arrived.is_set() or self.status.release_slow):
                     await trio.sleep(0.01)
